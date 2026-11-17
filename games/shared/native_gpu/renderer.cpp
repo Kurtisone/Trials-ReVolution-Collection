@@ -1155,13 +1155,16 @@ uint32_t Renderer::GetSampler(const xenos::TextureFetch& t) {
   }
   desc.mipLODBias = t.lod_bias;
   // 0 disabled, 1 to 5: 1:1 to 16:1.
-  if (t.aniso_filter >= 2 && t.aniso_filter <= 5) {
+  // Not the virtual texture's page atlas (DXT5, 4096 x 4096): its coordinates jump between pages inside a pixel quad, and the
+  // large footprint that gives smears what the shaders cut out of it (the tires of the bike) over several pages.
+  const bool pageAtlas = t.format == xenos::kTex_DXT4_5 && t.width >= 4096 && t.height >= 4096;
+  if (!pageAtlas && t.aniso_filter >= 2 && t.aniso_filter <= 5) {
     desc.anisotropyEnabled = true;
     desc.maxAnisotropy = 1u << (t.aniso_filter - 1);
   }
   const uint32_t fields[] = {uint32_t(desc.addressU), uint32_t(desc.addressV), uint32_t(desc.addressW),
                              uint32_t(desc.magFilter), uint32_t(desc.minFilter), uint32_t(desc.mipmapMode),
-                             uint32_t(desc.maxLOD), uint32_t(t.aniso_filter), uint32_t(int32_t(t.lod_bias * 32.0f))};
+                             uint32_t(desc.maxLOD), uint32_t(t.aniso_filter), uint32_t(int32_t(t.lod_bias * 32.0f)), uint32_t(pageAtlas)};
   auto [it, inserted] = sampler_indices_.try_emplace(XXH3_64bits(fields, sizeof(fields)), 0);
   if (inserted && samplers_.size() < kSamplerHeapSize) {
     it->second = uint32_t(samplers_.size());

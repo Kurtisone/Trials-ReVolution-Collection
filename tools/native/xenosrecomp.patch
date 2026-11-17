@@ -76,7 +76,34 @@
      out += ";\n";
  
      printDstSwizzle01(instr.dstRegister, instr.dstSwizzle);
-@@ -580,7 +615,16 @@
+@@ -482,10 +517,23 @@
+                 }
+                 else
+                 {
+-                    assert(!instr.const0Relative && !instr.const1Relative);
++                    // Which of const_0_rel_abs / const_1_rel_abs an operand takes depends on the constants before it.
++                    bool relative = false;
++                    if (!select && !float4Definitions.count(reg))
++                    {
++                        switch (operand)
++                        {
++                        case VECTOR_0: relative = instr.const0Relative; break;
++                        case VECTOR_1: relative = instr.src1Select ? instr.const0Relative : instr.const1Relative; break;
++                        default: relative = (instr.src1Select && instr.src2Select) ? instr.const0Relative : instr.const1Relative; break;
++                        }
++                    }
+                     // Literal definitions are locals; other registers no
+-                    // constant table entry names are read from the buffer.
+-                    regFormatted = fmt::format(float4Definitions.count(reg) ? "c{}" : "xr_c{}", reg);
++                    // constant table entry names are read from the buffer, +a0 / +aL included (skinning bones).
++                    if (relative)
++                        regFormatted = fmt::format("xr_crel({} + {})", reg, instr.constAddressRegisterRelative ? "a0" : "aL");
++                    else
++                        regFormatted = fmt::format(float4Definitions.count(reg) ? "c{}" : "xr_c{}", reg);
+                 }
+             }
+ 
+@@ -580,7 +628,16 @@
      bool closeIfBracket = false;
  
      std::string_view exportRegister;
@@ -94,7 +121,7 @@
      {
          if (isPixelShader)
          {
-@@ -766,7 +810,8 @@
+@@ -766,7 +823,8 @@
              break;
  
          case AluVectorOpcode::Cube:
@@ -104,7 +131,7 @@
              break;
  
          case AluVectorOpcode::Max4:
-@@ -951,7 +996,7 @@
+@@ -951,7 +1009,7 @@
              break;
  
          case AluScalarOpcode::SetpInv:
@@ -113,7 +140,7 @@
              break;
  
          case AluScalarOpcode::SetpPop:
-@@ -1079,6 +1124,12 @@
+@@ -1079,6 +1137,12 @@
          }
      }
  
@@ -126,7 +153,7 @@
      if (instr.scalarOpcode >= AluScalarOpcode::KillsEq && instr.scalarOpcode <= AluScalarOpcode::KillsOne)
      {
          indent();
-@@ -1191,7 +1242,7 @@
+@@ -1191,7 +1255,7 @@
  
      // Registers the code reads that no constant table entry covers (EA's
      // shaders use raw registers next to named constants): plain loads.
@@ -135,7 +162,21 @@
      for (uint32_t i = 0; i < float4RegisterCount; i++)
      {
          if (float4Constants.count(i) == 0)
-@@ -1357,10 +1408,10 @@
+@@ -1199,8 +1263,13 @@
+                 i, isPixelShader ? "Pixel" : "Vertex", i * 16);
+     }
+ 
++    println("#define xr_crel(i) vk::RawBufferLoad<float4>(g_PushConstants.{}ShaderConstants + uint(clamp(i, 0, 255)) * 16, 0x10)",
++        isPixelShader ? "Pixel" : "Vertex");
++
+     out += "\n#else\n\n";
+ 
++    out += "#define xr_crel(i) float4(0.0, 0.0, 0.0, 0.0)\n";
++
+     println("cbuffer {}ShaderConstants : register(b{}, space4)", isPixelShader ? "Pixel" : "Vertex", isPixelShader ? 1 : 0);
+     out += "{\n";
+ 
+@@ -1357,10 +1426,10 @@
              vertexElements.emplace(uint32_t(vertexElement.address), vertexElement);
          }
  
@@ -147,7 +188,7 @@
              out += "\tin uint iInstanceId : SV_InstanceID,\n";
          }
      #endif
-@@ -1439,6 +1490,15 @@
+@@ -1439,6 +1508,15 @@
  
      bool printedRegisters[32]{};
  
@@ -163,7 +204,7 @@
      uint32_t interpolatorCount = (shader->interpolatorInfo >> 5) & 0x1F;
  
      for (uint32_t i = 0; i < interpolatorCount; i++)
-@@ -1483,14 +1543,14 @@
+@@ -1483,14 +1561,14 @@
              print("\tfloat4 r{} = ", i);
              if (isPixelShader && i == ((shader->fieldC >> 8) & 0xFF))
              {
@@ -183,7 +224,7 @@
              else
              {
                  out += "0.0;\n";
-@@ -1500,6 +1560,8 @@
+@@ -1500,6 +1578,8 @@
  
      out += "\tint a0 = 0;\n";
      out += "\tint aL = 0;\n";
@@ -192,7 +233,7 @@
      out += "\tbool p0 = false;\n";
      out += "\tfloat ps = 0.0;\n";
      if (isPixelShader)
-@@ -1634,6 +1696,15 @@
+@@ -1634,6 +1714,15 @@
  
              switch (cfInstr.opcode)
              {
@@ -208,7 +249,7 @@
              case ControlFlowOpcode::Exec:
              case ControlFlowOpcode::ExecEnd:
                  address = cfInstr.exec.address;
-@@ -1813,6 +1884,9 @@
+@@ -1813,6 +1902,9 @@
  
              if (shouldReturn)
              {
@@ -218,7 +259,7 @@
                  if (isPixelShader)
                  {
                      specConstantsMask |= SPEC_CONSTANT_ALPHA_TEST;
-@@ -1851,6 +1925,8 @@
+@@ -1851,6 +1943,8 @@
                      if (!hasMtxProjection)
                  #endif
                      {
@@ -227,7 +268,7 @@
                          out += "\toPos.xy += g_HalfPixelOffset * oPos.w;\n";
                      }
                  }
-@@ -1904,4 +1980,13 @@
+@@ -1904,4 +1998,13 @@
  #endif
  
      out += "}";

@@ -138,6 +138,12 @@ Established since (2026-11-07, Linux/RADV, Greenhorn's Grove):
   memory, written by both modes for the traced frame) and `<dump>.table.<level>_WxH.raw` (the native host table, written at
   the end of the traced frame).
 
+* Rider and bike skinning, fixed (2026-11-17): the rider stood up as a folded column. Fusion's skinning vertex shaders (`8BDC89F9A0048306`,
+  `4818015DC6F13291`, `58D48073C840FD3E`) read the bone matrices with relative constants (`c16+a0` .. `c19+a0`), and XenosRecomp
+  printed the fixed `xr_c16` for constants with no constant table entry (only an assert), so every bone used the same matrix.
+  They are `xr_crel(reg + a0)` now (a load from the constant buffer), with the const_0 / const_1 slot choice of the SDK
+  translator (`src_const_is_addressed`), in tools/native/xenosrecomp.patch. Shaders need rebuilding with `tools/native/build_shaders.sh`.
+
 Next, in order:
 
 1. Frame rate: **60 FPS on the track** (RADV, Renoir, Xvfb; 69 to 73 uncapped, `native_gpu_frame_limit = 0`), it was 40 to 45. The

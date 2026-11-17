@@ -146,7 +146,7 @@ Established since (2026-11-07, Linux/RADV, Greenhorn's Grove):
 * Rider, bike and floor texture defects, open (2026-11-17): the rider's parts (arms / helmet, legs / boots) do not match each other,
   the tires are ragged and the floor is smeared with black wedges. Probably one cause, the virtual texture pages. Found:
   no anisotropy on the page atlas (done, it smeared the page masks), the table sampler is all point (mag, min and mip), LOD
-  rounding (floor / round / unclamped) changes nothing, no texture sign field other than 0x55 / 0x80 / 0x0A appears, the
+  rounding (floor / round) changes nothing, no texture sign field other than 0x55 / 0x80 / 0x0A appears, the
   loop constants' start and step (SDK: `aL = start + k * step`) are right but turn the scene green, so they are not applied.
   Native fills fewer atlas tiles than the emulator (1327 against 2021 non-empty), from a different moment, so unproven.
   Later the same day: the pages themselves are right (1138 of the 1327 native tiles are byte for byte the emulator's, by
@@ -157,6 +157,10 @@ Established since (2026-11-07, Linux/RADV, Greenhorn's Grove):
   format, exponent 0, point filters), table resolves (the "outside the table" ones are other 512x512 textures).
   Forcing every `setTexLOD` level to 0 turns the scene flat: the fine levels of the table are empty, the lookups rely on the
   coarse ones. To do: find why the native feedback pass draws so little (its draws and what they write, before the resolve).
+  Fixed on the way (2026-11-17): `getCompTexLOD` was clamped to the table's 8 levels (`CalculateLevelOfDetail`), the hardware's
+  is not; the feedback shaders (`C73B91C3` and its twins) turn it into the level they ask for, so far and near surfaces
+  asked for the wrong ones. It is `CalculateLevelOfDetailUnclamped` now (xenosrecomp.patch): the rider's legs and the bike are
+  the right colours. The floor is still wrong (pages of the right kind in the wrong place), the wheel discs are solid.
 
 Next, in order:
 

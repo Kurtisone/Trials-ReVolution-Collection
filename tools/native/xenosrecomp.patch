@@ -478,7 +478,7 @@
 +float compTexLod2D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float2 texCoord)
 +{
 +    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
-+    return texture.CalculateLevelOfDetail(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord);
++    return texture.CalculateLevelOfDetailUnclamped(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord);
 +}
 +
 +float4 tfetch2DDenorm(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float2 texCoord, float2 offset)

@@ -143,6 +143,13 @@ Established since (2026-11-07, Linux/RADV, Greenhorn's Grove):
   printed the fixed `xr_c16` for constants with no constant table entry (only an assert), so every bone used the same matrix.
   They are `xr_crel(reg + a0)` now (a load from the constant buffer), with the const_0 / const_1 slot choice of the SDK
   translator (`src_const_is_addressed`), in tools/native/xenosrecomp.patch. Shaders need rebuilding with `tools/native/build_shaders.sh`.
+* Rider, bike and floor texture defects, open (2026-11-17): the rider's parts (arms / helmet, legs / boots) do not match each other,
+  the tires are ragged and the floor is smeared with black wedges. Probably one cause, the virtual texture pages. Found:
+  no anisotropy on the page atlas (done, it smeared the page masks), the table sampler is all point (mag, min and mip), LOD
+  rounding (floor / round / unclamped) changes nothing, no texture sign field other than 0x55 / 0x80 / 0x0A appears, the
+  loop constants' start and step (SDK: `aL = start + k * step`) are right but turn the scene green, so they are not applied.
+  Native fills fewer atlas tiles than the emulator (1327 against 2021 non-empty), from a different moment, so unproven.
+  To do: compare the page feedback (what the game asks for) with what it loads, on the same frame.
 
 Next, in order:
 

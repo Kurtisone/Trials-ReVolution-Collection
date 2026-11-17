@@ -149,7 +149,14 @@ Established since (2026-11-07, Linux/RADV, Greenhorn's Grove):
   rounding (floor / round / unclamped) changes nothing, no texture sign field other than 0x55 / 0x80 / 0x0A appears, the
   loop constants' start and step (SDK: `aL = start + k * step`) are right but turn the scene green, so they are not applied.
   Native fills fewer atlas tiles than the emulator (1327 against 2021 non-empty), from a different moment, so unproven.
-  To do: compare the page feedback (what the game asks for) with what it loads, on the same frame.
+  Later the same day: the pages themselves are right (1138 of the 1327 native tiles are byte for byte the emulator's, by
+  content) and the atlas is refreshed on demand. The native game just loads fewer: its page draws (`BCFF66D9`, 1388) stop
+  while the emulator's go on (2021 tiles), so it asks for fewer. At the feedback resolves (256x152, 8_8_8_8, at `152D7000` and
+  `15537000`) the emulator's second one is full and the native one nearly empty. Not the cause (tried): the readback's
+  "rows left as they were" shortcut, depth test forced to always on the 256x152 targets, the table's fetch constant (integer
+  format, exponent 0, point filters), table resolves (the "outside the table" ones are other 512x512 textures).
+  Forcing every `setTexLOD` level to 0 turns the scene flat: the fine levels of the table are empty, the lookups rely on the
+  coarse ones. To do: find why the native feedback pass draws so little (its draws and what they write, before the resolve).
 
 Next, in order:
 

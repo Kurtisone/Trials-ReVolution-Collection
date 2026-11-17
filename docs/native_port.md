@@ -9,7 +9,7 @@ Works in part, Turnip T30 only, off by default (`native_gpu_render = true`). Qua
 `VK_ERROR_UNKNOWN` although all the SPIR-V validates.
 
 * Title screen, menus and interface: right, title at 122 FPS on the Odin 2 Portal.
-* First track: reached, 45 FPS and 22 ms a frame on the renderer thread on RADV (Renoir). The final picture is about as bright as
+* First track: reached, 60 FPS (capped; 70 uncapped) on RADV (Renoir). The final picture is about as bright as
   the emulated one and the floor and signboards have their pages (the page table and the pages the game asks for now match the emulated run).
 * Virtual texture table: **works**. Seed = point list PS 0D26ADDF22CBC739 (not the memory export shaders), then 6398EA and
   95BB84 build each level from the one above. The table lives on the host (`CopyResolveToTable`) as RGBA16F: its fetch is
@@ -140,8 +140,16 @@ Established since (2026-11-07, Linux/RADV, Greenhorn's Grove):
 
 Next, in order:
 
-1. Frame rate: 45 FPS on the track, 22 ms a frame on the renderer thread (RADV, Renoir; 51 and 19 before the floor was textured),
-   aim 60. The EDRAM stale-tile clear ran 155,000 times in one 110 s run ("EDRAM: color target overwritten by another surface").
+1. Frame rate: **60 FPS on the track** (RADV, Renoir, Xvfb; 69 to 73 uncapped, `native_gpu_frame_limit = 0`), it was 40 to 45. The
+   command thread, not the renderer, was the limit: the renderer sat idle 4.7 ms a frame, the command thread never waited for it
+   (`idle` and `command thread waited` are in the FPS line of the log now), and the game's render thread spent its time
+   polling the command ring for space. Most of the command thread was `std::vector<uint8_t>::resize` in `SnapshotState`: it
+   cleared 13 KB for each draw (2,300 a frame) just before the copy wrote them, on memory that was new each frame. The frame's
+   arena is now a buffer that is not cleared and goes back to a pool after the renderer thread has drawn from it. Not the cause (tried,
+   left out): writing the ring's read pointer back every block instead of once per batch in `ExecutePrimaryBuffer`. How it was
+   found: `perf record -t` on the game's "Render" thread (a poll loop, sub_826C2780 and its caller sub_8225B0A0 waiting for the
+   ring's read pointer), then stack samples of the "GPU Commands" thread with gdb (`prctl(PR_SET_PTRACER)` through an LD_PRELOAD,
+   as Yama blocks attaching to a sibling). The EDRAM stale-tile clear still runs 155,000 times in 110 s.
 2. Colours: the pair hues agree now (see the tools note above); the emulated green tint and native's paler picture (no grade difference found yet) are left.
 
 How it fits: `games/shared/native_gpu` holds Skate's renderer and `live_commands.cpp`. SDK patch 0008 hands every draw, resolve

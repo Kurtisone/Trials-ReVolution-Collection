@@ -275,10 +275,60 @@ struct DeferredCall {
   // Copied too: D3D patches it for each vertex layout during the frame.
   size_t vs_physical = SIZE_MAX;
 };
+// Bytes a frame's draws append, their state written over in full: so no clearing on growth (a vector's
+// resize wrote 13 KB of zeros for each draw before the copy) and no pages faulted in for each frame
+// (the renderer thread gives the memory back to the pool for the next frame to record in).
+class Arena {
+ public:
+  Arena() = default;
+  Arena(Arena&& other) noexcept : data_(std::move(other.data_)), size_(std::exchange(other.size_, 0)),
+                                  capacity_(std::exchange(other.capacity_, 0)) {}
+  Arena& operator=(Arena&& other) noexcept {
+    data_ = std::move(other.data_);
+    size_ = std::exchange(other.size_, 0);
+    capacity_ = std::exchange(other.capacity_, 0);
+    return *this;
+  }
+  uint8_t* data() { return data_.get(); }
+  const uint8_t* data() const { return data_.get(); }
+  size_t size() const { return size_; }
+  void clear() { size_ = 0; }
+  void reserve(size_t bytes) {
+    if (bytes <= capacity_) return;
+    const size_t capacity = std::max(bytes, capacity_ * 2);
+    std::unique_ptr<uint8_t[]> grown(new uint8_t[capacity]);  // not cleared
+    if (size_) std::memcpy(grown.get(), data_.get(), size_);
+    data_ = std::move(grown);
+    capacity_ = capacity;
+  }
+  void resize(size_t bytes) {  // the new bytes are whatever the memory held
+    reserve(bytes);
+    size_ = bytes;
+  }
+
+ private:
+  std::unique_ptr<uint8_t[]> data_;
+  size_t size_ = 0, capacity_ = 0;
+};
+std::mutex g_arena_mutex;
+std::vector<Arena> g_free_arenas;
+Arena TakeArena() {
+  std::lock_guard<std::mutex> lock(g_arena_mutex);
+  if (g_free_arenas.empty()) return Arena();
+  Arena arena = std::move(g_free_arenas.back());
+  g_free_arenas.pop_back();
+  arena.clear();
+  return arena;
+}
+void GiveArena(Arena&& arena) {
+  std::lock_guard<std::mutex> lock(g_arena_mutex);
+  if (g_free_arenas.size() < 4) g_free_arenas.push_back(std::move(arena));
+}
+
 // A recorded frame, rendered by the renderer thread.
 struct Frame {
   std::vector<DeferredCall> calls;
-  std::vector<uint8_t> arena;
+  Arena arena;
   uint32_t front_buffer = 0;
   bool dump = false;
   bool sync = false;  // read back to guest memory before the game goes on
@@ -320,6 +370,8 @@ std::condition_variable g_queue_cv;
 std::optional<Frame> g_queued;
 bool g_busy = false;
 std::chrono::steady_clock::duration g_thread_time{};
+// Where the pipeline waits: the renderer thread for a frame, the command thread for the renderer to take the last.
+std::atomic<int64_t> g_idle_ns{0}, g_slot_wait_ns{0};
 bool g_present = false;
 
 // Hands pixels to the presenter's queue.
@@ -483,13 +535,16 @@ void RendererThread() {
     Frame frame;
     {
       std::unique_lock<std::mutex> lock(g_queue_mutex);
+      const auto idle_start = std::chrono::steady_clock::now();
       g_queue_cv.wait(lock, [] { return g_queued.has_value(); });
+      g_idle_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - idle_start).count();
       frame = std::move(*g_queued);
       g_queued.reset();
       g_busy = true;
     }
     RenderFrame(frame);
     if (frame.sync) g_renderer->WaitIdle();
+    GiveArena(std::move(frame.arena));
     static uint32_t rendered = 0;
     if (++rendered % 300 == 0) LogRendererIssues();
     {
@@ -542,7 +597,7 @@ uint32_t DoublePair(uint32_t value, uint32_t keep_mask) {
 }
 
 size_t SnapshotState(const uint32_t* regs) {
-  std::vector<uint8_t>& arena = g_recording.arena;
+  Arena& arena = g_recording.arena;
   const size_t offset = arena.size();
   arena.resize(offset + kStateSize);
   uint8_t* state = arena.data() + offset;
@@ -694,6 +749,7 @@ void SyncRenderer() {
   if (!g_recording.resolves) return;
   Frame frame = std::move(g_recording);
   g_recording = Frame{};
+  g_recording.arena = TakeArena();
   g_previous_draw = SIZE_MAX;
   frame.sync = true;
   std::unique_lock<std::mutex> lock(g_queue_mutex);
@@ -870,8 +926,9 @@ void OnSwap(const rex::graphics::NativeCommandEvent& event) {
   const int32_t stats_seconds = REXCVAR_GET(native_gpu_stats_seconds);
   if (stats_seconds > 0 && now - stats_start >= std::chrono::seconds(stats_seconds)) {
     const double seconds = std::chrono::duration<double>(now - stats_start).count();
-    REXLOG_INFO("native_gpu: {:.1f} FPS, {:.1f} ms/frame on the renderer thread", stats_frames / seconds,
-                std::chrono::duration<double, std::milli>(g_thread_time).count() / stats_frames);
+    REXLOG_INFO("native_gpu: {:.1f} FPS, {:.1f} ms/frame on the renderer thread (idle {:.1f}, command thread waited {:.1f})",
+                stats_frames / seconds, std::chrono::duration<double, std::milli>(g_thread_time).count() / stats_frames,
+                g_idle_ns.exchange(0) * 1e-6 / stats_frames, g_slot_wait_ns.exchange(0) * 1e-6 / stats_frames);
     g_thread_time = {};
     stats_start = now;
     stats_frames = 0;
@@ -888,11 +945,14 @@ void OnSwap(const rex::graphics::NativeCommandEvent& event) {
   if (g_frame_number <= 6) REXLOG_INFO("native_gpu: swap {} queued, {} calls", g_frame_number, recorded_calls);
   {
     std::unique_lock<std::mutex> lock(g_queue_mutex);
+    const auto wait_start = std::chrono::steady_clock::now();
     g_queue_cv.wait(lock, [] { return !g_queued.has_value(); });
+    g_slot_wait_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - wait_start).count();
     g_queued = std::move(g_recording);
   }
   g_queue_cv.notify_all();
   g_recording = Frame{};
+  g_recording.arena = TakeArena();
   g_previous_draw = SIZE_MAX;
   g_recording.calls.reserve(recorded_calls + recorded_calls / 4);
   g_recording.arena.reserve(recorded_bytes + recorded_bytes / 4);

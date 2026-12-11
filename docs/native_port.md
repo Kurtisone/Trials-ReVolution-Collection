@@ -477,3 +477,11 @@ Run on the Deck: `dist/TrialsCollection-linux-x64` (game, launcher, the two SDK 
    the first frame: every run traced it and wrote its dumps (memory export regions, 32 MB, and the resolves) to
    `native_gpu_dump_path`, `native_frame.ppm` in the working folder. Now 0 traces no frame; measured, a fresh 40 s run
    writes nothing. Files left by earlier runs can be deleted.
+4. **Rear wheel and bike display wrong (Deck, native renderer, reported 2026-12-11, not reproduced).** Stopped, the rear
+   wheel spins on itself about the wrong axis; riding, the bike handles normally but the display is badly wrong. Physics
+   is fine, so the fault is in drawing. Seen on the Deck with the native renderer (`native_gpu_render = true`). Leads,
+   none measured: the wheel is a skinned part, so the bone matrices read by relative constants (`xr_crel`, fixed
+   2026-11-17) may still take the wrong slot for the wheel's shader; or the renderer, frames behind the game, reads the
+   bone constants from guest memory after the game has rewritten them, the hazard already fixed for the page copies'
+   staging textures. First step: the same scene with the emulated renderer; if it is right there, compare the wheel's
+   draw constants.

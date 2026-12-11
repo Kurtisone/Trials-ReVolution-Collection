@@ -43,10 +43,13 @@ uint32_t ReadPackageTitleId(const std::string& utf8_file) {
 
 uint32_t ReadXexTitleId(const std::string& utf8_xex) {
   std::ifstream f(fs::u8path(utf8_xex), std::ios::binary);
-  std::vector<uint8_t> h(0x1000);
-  f.read(reinterpret_cast<char*>(h.data()), std::streamsize(h.size()));
-  const size_t got = size_t(f.gcount());
-  if (got < 0x18 || h[0] != 'X' || h[1] != 'E' || h[2] != 'X' || h[3] != '2') return 0;
+  std::vector<uint8_t> h(0x18);
+  if (!f.read(reinterpret_cast<char*>(h.data()), std::streamsize(h.size()))) return 0;
+  if (h[0] != 'X' || h[1] != 'E' || h[2] != 'X' || h[3] != '2') return 0;
+  // The whole header (its size is at 8): Trials Fusion's execution info is at 0x2048, past the first 4 KB.
+  h.resize(std::clamp<uint32_t>(Be32(&h[8]), 0x18, 1u << 20));
+  f.read(reinterpret_cast<char*>(h.data() + 0x18), std::streamsize(h.size() - 0x18));
+  const size_t got = 0x18 + size_t(f.gcount());
   const uint32_t count = Be32(&h[0x14]);
   for (uint32_t i = 0; i < count && 0x20 + i * 8 <= got; ++i) {
     const uint8_t* e = &h[0x18 + i * 8];

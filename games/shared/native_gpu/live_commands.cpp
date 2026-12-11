@@ -65,7 +65,7 @@ REXCVAR_DEFINE_BOOL(native_gpu_observe, false, "GPU", "Leave rendering to the em
 REXCVAR_DEFINE_INT32(native_gpu_frame_limit, 60, "GPU", "Frames per second at most, 0 for none");
 REXCVAR_DEFINE_BOOL(native_gpu_memexport_plugin, false, "GPU",
                     "Leave memory export draws to the emulated GPU, after rendering the frame so far for it");
-REXCVAR_DEFINE_INT32(native_gpu_trace_frame, 0, "GPU", "Log the commands of this frame");
+REXCVAR_DEFINE_INT32(native_gpu_trace_frame, 0, "GPU", "Log the commands of this frame (0 = none)");
 REXCVAR_DEFINE_STRING(native_gpu_dump_path, "native_frame.ppm", "GPU",
                       "Creating <path>.trigger writes the next front buffer here, <path>.trace traces and dumps the next frame");
 
@@ -1180,7 +1180,9 @@ bool OnCommand(const rex::graphics::NativeCommandEvent& event, void*) {
     draws_this_frame = 0;
     g_trace_index = tracing ? 1 : 0;
   }
-  if ((tracing || int32_t(g_frame_number) == REXCVAR_GET(native_gpu_trace_frame)) && event.kind != Kind::kSwap) {
+  // Frame 0 is the first one: 0 means no frame, else every run would write its dumps beside the game.
+  const int32_t trace_frame = REXCVAR_GET(native_gpu_trace_frame);
+  if ((tracing || (trace_frame > 0 && int32_t(g_frame_number) == trace_frame)) && event.kind != Kind::kSwap) {
     bool handled = event.kind == Kind::kCopy ? OnCopy(event) : OnDraw(event);
     TraceCommand(event, handled);
     if (event.kind == Kind::kCopy && ((event.registers[0x2318] >> 20) & 3) != 3 &&

@@ -449,3 +449,31 @@ Native work left, if taken up:
 4. Memory export: done natively, see the current state.
 
 To find what writes a buffer: attach gdb once in game, `watch -l` on the guest address + `0x1A0000000`.
+
+## Steam Deck test of 2026-12-11, to resume
+
+Run on the Deck: `dist/TrialsCollection-linux-x64` (game, launcher, the two SDK libraries), the extracted game outside it,
+`~/.local/share/trials_fusion/trials_fusion.toml` with `native_gpu_render = true` and `game_data_root`. The game runs.
+
+1. **The game asks to sign in with a profile on the Deck.** Not reproduced on Linux under Xvfb: with a fresh user folder
+   and no settings, it goes from the notice screen to the main menu (`Welcome back! Player`), keyboard on the guest user
+   0. The SDK signs user 0 in by default (`user_profile_signed_in = true`, `user_profile_name = "Player"`,
+   `user_profile_xuid = B13E07DFF9AB6772`, `src/system/xam/user_profile.cpp`), the same on Windows: no profile step there
+   either, the save folder is created under that XUID. Not measured, to check first in the Deck's log
+   (`~/.local/share/trials_fusion/logs/trials_fusion.log`):
+   - the settings file on the Deck setting `user_profile_signed_in = false`;
+   - the pad on guest user 1 rather than 0: `SlotAssignment` (`src/input/device_assignment.cpp`) gives each pad the user of
+     its connection order (`SDL OnControllerDeviceAdded: connection order N`), and the game asks the user whose pad pressed
+     Start to sign in when that user is not signed in. On the Deck, Steam Input's virtual pad beside the built in one
+     (`hid_hide_steam_input_duplicates`), or the keyboard's synthetic pad, may come first.
+2. **The launcher does not find the extracted game.** It looks for `default.xex` in
+   `~/.local/share/trials_collection/games/trials_fusion/game`, filled by its install from a package or a folder.
+   Choosing the extracted folder failed: `ReadXexTitleId` read the first 4 KB of the XEX header, and Fusion's execution
+   info (title ID) is at 0x2048. Fixed: the whole header is read (its size is at offset 8). Measured with
+   `FindGameSource`: the extracted folder, its parent and its `default.xex` all give 58411401, extracted; before, none.
+   The launcher's install itself (it copies the 1.6 GB folder) was not run. Without installing, the folder can be linked
+   there: `ln -s <extracted folder> ~/.local/share/trials_collection/games/trials_fusion/game`.
+3. **Files written beside the game (`native_frame.ppm.*.raw`).** `native_gpu_trace_frame` defaulted to 0, and frame 0 is
+   the first frame: every run traced it and wrote its dumps (memory export regions, 32 MB, and the resolves) to
+   `native_gpu_dump_path`, `native_frame.ppm` in the working folder. Now 0 traces no frame; measured, a fresh 40 s run
+   writes nothing. Files left by earlier runs can be deleted.

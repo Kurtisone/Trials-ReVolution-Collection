@@ -143,24 +143,24 @@ Established since (2026-11-07, Linux/RADV, Greenhorn's Grove):
   printed the fixed `xr_c16` for constants with no constant table entry (only an assert), so every bone used the same matrix.
   They are `xr_crel(reg + a0)` now (a load from the constant buffer), with the const_0 / const_1 slot choice of the SDK
   translator (`src_const_is_addressed`), in tools/native/xenosrecomp.patch. Shaders need rebuilding with `tools/native/build_shaders.sh`.
-* Rider, bike and floor texture defects, open (2026-11-17): the rider's parts (arms / helmet, legs / boots) do not match each other,
-  the tires are ragged and the floor is smeared with black wedges. Probably one cause, the virtual texture pages. Found:
-  no anisotropy on the page atlas (done, it smeared the page masks), the table sampler is all point (mag, min and mip), LOD
-  rounding (floor / round) changes nothing, no texture sign field other than 0x55 / 0x80 / 0x0A appears, the
-  loop constants' start and step (SDK: `aL = start + k * step`) are right but turn the scene green, so they are not applied.
-  Native fills fewer atlas tiles than the emulator (1327 against 2021 non-empty), from a different moment, so unproven.
-  Later the same day: the pages themselves are right (1138 of the 1327 native tiles are byte for byte the emulator's, by
-  content) and the atlas is refreshed on demand. The native game just loads fewer: its page draws (`BCFF66D9`, 1388) stop
-  while the emulator's go on (2021 tiles), so it asks for fewer. At the feedback resolves (256x152, 8_8_8_8, at `152D7000` and
-  `15537000`) the emulator's second one is full and the native one nearly empty. Not the cause (tried): the readback's
-  "rows left as they were" shortcut, depth test forced to always on the 256x152 targets, the table's fetch constant (integer
-  format, exponent 0, point filters), table resolves (the "outside the table" ones are other 512x512 textures).
-  Forcing every `setTexLOD` level to 0 turns the scene flat: the fine levels of the table are empty, the lookups rely on the
-  coarse ones. To do: find why the native feedback pass draws so little (its draws and what they write, before the resolve).
-  Fixed on the way (2026-11-17): `getCompTexLOD` was clamped to the table's 8 levels (`CalculateLevelOfDetail`), the hardware's
-  is not; the feedback shaders (`C73B91C3` and its twins) turn it into the level they ask for, so far and near surfaces
-  asked for the wrong ones. It is `CalculateLevelOfDetailUnclamped` now (xenosrecomp.patch): the rider's legs and the bike are
-  the right colours. The floor is still wrong (pages of the right kind in the wrong place), the wheel discs are solid.
+* Rider, bike and floor texture defects, fixed (2026-12-11): the floor showed other surfaces' pages (corrugated metal and
+  windows where the emulated run has a dark plate), the rider's suit and the wheel discs were wrong. Cause: the page copies
+  (BCFF66D9) read the page from small staging textures (64x32 `k_16_16_16_16`, 1E541000 to 1E622000) that the CPU fills
+  again a few frames later for another page. The renderer runs frames behind while a track loads and read guest memory
+  when it drew, so a copy took the next page in that slot: in the atlas, the coarse pages of row 0 (tiles 6 to 15, where
+  every surface falls back) held tiles 16 to 25 a second time, the right ones nowhere. The tile a copy writes is right
+  (VS c0.xy, the page index map is static), and the emulated and native draws are the same, in the same order. Now a
+  memory export draw copies its 2D textures into the frame's arena when it is recorded (`DrawCall::texture_copies`) and the
+  renderer uploads them from there. Atlas row 0 is now the emulated one tile for tile; picture checked at the start line
+  and riding to the finish. Ride with `native_gpu_frame_limit = 60`, 2 min: FPS 51 / 59.9 / 60, renderer thread 12.2 / 14.0 /
+  19.4 ms.
+  Ruled out on the way (measured): the page index map changing within a frame or read late, its texture deferred or
+  stale, the vertex data (the copies have none), the constant buffer after an upload overflow, the update budget.
+  Tools (out/native_tools): `vpcmp.py` (per virtual page of both guest tables, the atlas tile each names; the emulated atlas
+  from a traced run with `readback_memexport = true` and `NATIVE_GPU_DUMP_GUEST=1C261000,2000000`) and `tdist.py`
+  (DXT5 block colour distance between two atlases; bytes differ between modes, each compresses on its own GPU).
+  Fixed before (2026-11-17), still in: no anisotropy on the page atlas, and `getCompTexLOD` unclamped
+  (`CalculateLevelOfDetailUnclamped`, xenosrecomp.patch): the feedback shaders turn it into the level they ask for.
 
 Next, in order:
 

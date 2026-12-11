@@ -52,6 +52,17 @@ struct DrawCall {
   // The vertex shader's physical part as D3D patched it for this draw.
   const uint8_t* vs_physical = nullptr;
   uint32_t vs_physical_size = 0;
+  // Memory export draws: the 2D textures they fetch, copied from guest memory when the draw was recorded. The
+  // virtual texture's page copies (BCFF66D9) read staging textures the CPU fills again a few frames later, by
+  // when the renderer, frames behind while a track loads, would read the next page there.
+  struct TextureCopy {
+    uint32_t address = 0, size = 0;  // physical
+    size_t arena_offset = 0;         // where the recording put it
+    const uint8_t* data = nullptr;   // set when the frame is rendered
+  };
+  static constexpr uint32_t kMaxTextureCopies = 4;
+  TextureCopy texture_copies[kMaxTextureCopies];
+  uint32_t texture_copy_count = 0;
   // Indexed draws: the guest index buffer (physical address, size in bytes).
   uint32_t indices_address = 0;
   uint32_t indices_size = 0;
@@ -222,6 +233,7 @@ class Renderer {
     uint32_t resolved_size = 0;  // the guest memory a resolve writes
     uint32_t texel_bytes = 0;    // resolved textures: bytes a texel takes in guest memory
     uint64_t content_hash = 0;   // guest textures, NATIVE_GPU_VERIFY_TEXTURES
+    bool from_copy = false;      // guest textures: uploaded from a draw's TextureCopy, not memory as it is now
     uint32_t watch_stamp = 0;    // guest and resolved textures: WriteWatcher::Watch's
     uint32_t export_generation = 0;  // textures laid out from memory export: the region's, when they were
   };
@@ -482,6 +494,9 @@ class Renderer {
   bool has_bound_viewport_ = false, has_bound_bias_ = false;
   Timings timings_;
   double texture_frame_ms_ = 0.0, buffer_frame_ms_ = 0.0;
+  // The draw being recorded, while Draw runs: a memory export draw's textures come from its texture copies.
+  bool export_draw_ = false;
+  const DrawCall* draw_ = nullptr;
   std::atomic<uint32_t> pipelines_created_{0};
   std::atomic<double> pipeline_ms_{0.0};
 };

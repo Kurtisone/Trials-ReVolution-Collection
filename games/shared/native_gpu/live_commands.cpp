@@ -348,6 +348,9 @@ void RenderDeferredCalls(Frame& frame) {
           call.draw.inline_vertices = frame.arena.data() + call.inline_vertices;
         }
         if (call.vs_physical != SIZE_MAX) call.draw.vs_physical = frame.arena.data() + call.vs_physical;
+        for (uint32_t i = 0; i < call.draw.texture_copy_count; ++i) {
+          call.draw.texture_copies[i].data = frame.arena.data() + call.draw.texture_copies[i].arena_offset;
+        }
         g_renderer->Draw(call.draw);
         break;
       case DeferredCall::Kind::kClear:
@@ -831,6 +834,27 @@ bool OnDraw(const rex::graphics::NativeCommandEvent& event) {
     call.indices_endian = event.index_endian;
   }
   const size_t draw_state = SnapshotState(event.registers);
+  // A memory export draw's 2D textures as they are now: the CPU may fill them again before the renderer gets
+  // here (the virtual texture's page staging textures, see DrawCall::texture_copies).
+  if (call.export_count) {
+    for (uint32_t slot = 0; slot < 16 && call.texture_copy_count < native_gpu::DrawCall::kMaxTextureCopies; ++slot) {
+      const xenos::TextureFetch t = xenos::DecodeTextureFetch(xenos::DeviceState{g_recording.arena.data() + draw_state}, slot);
+      if (!t.valid || !t.address || t.dimension != 1 || t.mip_address) continue;
+      const uint32_t address = t.address & 0x1FFFFFFF, size = xenos::TextureByteSize(t);
+      if (!size || size > (1u << 20)) continue;
+      bool exported = false;
+      for (uint32_t i = 0; i < call.export_count; ++i) {
+        exported |= address < call.exports[i].address + call.exports[i].size && call.exports[i].address < address + size;
+      }
+      if (exported) continue;
+      native_gpu::DrawCall::TextureCopy& copy = call.texture_copies[call.texture_copy_count++];
+      copy.address = address;
+      copy.size = size;
+      copy.arena_offset = g_recording.arena.size();
+      g_recording.arena.resize(copy.arena_offset + size);
+      std::memcpy(g_recording.arena.data() + copy.arena_offset, g_memory->TranslatePhysical(address), size);
+    }
+  }
   // What the previous draw of this frame left as it was: the renderer uploads and rebinds only what changed.
   if (g_previous_draw != SIZE_MAX) {
     const uint8_t* now = g_recording.arena.data() + draw_state;
@@ -1065,6 +1089,17 @@ void DumpGuestTable(const std::string& path) {
   if (FILE* f = std::fopen((path + ".table.bin").c_str(), "wb")) {
     std::fwrite(g_memory->TranslatePhysical(g_table_mips), 1, bytes, f);
     std::fclose(f);
+  }
+  // Debugging: NATIVE_GPU_DUMP_GUEST="address,bytes" (hex) also writes that guest range, such as the page atlases an
+  // emulated run with readback_memexport = true leaves there.
+  if (const char* range = std::getenv("NATIVE_GPU_DUMP_GUEST")) {
+    uint32_t address = 0, size = 0;
+    if (std::sscanf(range, "%x,%x", &address, &size) == 2) {
+      if (FILE* f = std::fopen(fmt::format("{}.guest.{:08X}_{:X}.raw", path, address, size).c_str(), "wb")) {
+        std::fwrite(g_memory->TranslatePhysical(address), 1, size, f);
+        std::fclose(f);
+      }
+    }
   }
 }
 

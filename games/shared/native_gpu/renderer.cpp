@@ -1392,8 +1392,20 @@ Renderer::Texture* Renderer::GetGuestTexture(const xenos::TextureFetch& t) {
   if (const ExportRegion* region = FindExportRegion(t.address)) {
     if (Texture* texture = GetExportTexture(t, *region, guest, inserted)) return texture;
   }
+  // A memory export draw's own copy of the texture, as it was when the draw was recorded.
+  const uint8_t* copy = nullptr;
+  for (uint32_t i = 0; export_draw_ && draw_ && i < draw_->texture_copy_count; ++i) {
+    const DrawCall::TextureCopy& c = draw_->texture_copies[i];
+    if (c.data && c.address == (t.address & 0x1FFFFFFF) && c.size == byteSize && !t.mip_address) copy = c.data;
+  }
+  const uint8_t* memory = copy ? copy - (t.address & 0x1FFFFFFF) : physical_;
+  uint64_t copyHash = 0;
+  if (copy) {
+    copyHash = XXH3_64bits(copy, byteSize);
+    if (!inserted && guest.texture && guest.content_hash == copyHash) return &guest;
+  }
   static const bool verifyTextures = getenv("NATIVE_GPU_VERIFY_TEXTURES") != nullptr;  // debugging
-  if (!inserted && !verifyTextures && guest.texture &&
+  if (!copy && !guest.from_copy && !inserted && !verifyTextures && guest.texture &&
       !(watcher_ && (watcher_->Dirty(t.address & 0x1FFFFFFF, byteSize, guest.watch_stamp) ||
                      (t.mip_address && watcher_->Dirty(t.mip_address & 0x1FFFFFFF, byteSize, guest.watch_stamp))))) {
     return &guest;
@@ -1420,22 +1432,22 @@ Renderer::Texture* Renderer::GetGuestTexture(const xenos::TextureFetch& t) {
         guest.content_hash = hash;
       }
     }
-    if (!guest.texture ||
+    if (!copy && !guest.from_copy && (!guest.texture ||
         !(watcher_ && (watcher_->Dirty(t.address & 0x1FFFFFFF, byteSize, guest.watch_stamp) ||
-                       (t.mip_address && watcher_->Dirty(t.mip_address & 0x1FFFFFFF, byteSize, guest.watch_stamp))))) {
+                       (t.mip_address && watcher_->Dirty(t.mip_address & 0x1FFFFFFF, byteSize, guest.watch_stamp)))))) {
       return guest.texture ? &guest : nullptr;
     }
     // Streaming rewrites many textures at once: past the frame's budget, keep
     // the old one for now rather than stall the frame. It stays dirty.
     constexpr double kUpdateBudgetMs = 5.0;
-    if (guest.texture && texture_frame_ms_ + upload_timer.elapsed() > kUpdateBudgetMs) {
+    if (!copy && guest.texture && texture_frame_ms_ + upload_timer.elapsed() > kUpdateBudgetMs) {
       ++timings_.textures_deferred;
       return &guest;
     }
     // A write nearby or of the same data (pages are watched as a whole): keep it.
     if (guest.texture) {
-      const uint64_t hash = TextureContentHash(t, byteSize);
-      if (hash == guest.content_hash) {
+      const uint64_t hash = copy ? copyHash : TextureContentHash(t, byteSize);
+      if (hash == guest.content_hash && !(guest.from_copy && !copy)) {
         guest.watch_stamp = watcher_->Watch(t.address & 0x1FFFFFFF, byteSize);
         if (t.mip_address) watcher_->Watch(t.mip_address & 0x1FFFFFFF, byteSize);
         ++timings_.textures_unchanged;
@@ -1460,7 +1472,8 @@ Renderer::Texture* Renderer::GetGuestTexture(const xenos::TextureFetch& t) {
     timings_.texture_watch_ms +=
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - watch_start).count();
   }
-  guest.content_hash = TextureContentHash(t, byteSize);
+  guest.content_hash = copy ? copyHash : TextureContentHash(t, byteSize);
+  guest.from_copy = copy != nullptr;
   guest.dimension = t.dimension;
   const RenderFormat format = TextureFormat(t);
   if (t.dimension == 2 && format != RenderFormat::UNKNOWN) {
@@ -1468,7 +1481,7 @@ Renderer::Texture* Renderer::GetGuestTexture(const xenos::TextureFetch& t) {
     const uint64_t size = uint64_t(t.width) * t.height * t.depth * xenos::GetTextureBlock(t.format).bytes;
     const uint64_t at = Allocate(nullptr, size, 512);
     convert_buffer_.resize(size);
-    if (!xenos::UntileTexture3D(physical_, t, convert_buffer_.data())) {
+    if (!xenos::UntileTexture3D(memory, t, convert_buffer_.data())) {
       ++stats_["texture skipped: linear or compressed 3D"];
       return nullptr;
     }
@@ -1521,7 +1534,7 @@ Renderer::Texture* Renderer::GetGuestTexture(const xenos::TextureFetch& t) {
       const uint64_t levelSize = uint64_t(blocksX) * blocksY * block.bytes;
       const uint64_t at = Allocate(nullptr, levelSize, 512);
       convert_buffer_.resize(levelSize);
-      xenos::UntileLevel(physical_, t, m, slice, convert_buffer_.data());
+      xenos::UntileLevel(memory, t, m, slice, convert_buffer_.data());
       std::memcpy(upload_memory_ + at, convert_buffer_.data(), levelSize);
       commands_->copyTextureRegion(
           RenderTextureCopyLocation::Subresource(guest.texture.get(), level, slice),
@@ -2188,6 +2201,12 @@ void Renderer::Draw(const DrawCall& call) {
     return;
   }
 
+  export_draw_ = call.export_count != 0;
+  draw_ = &call;
+  struct DrawEnd {
+    Renderer* renderer;
+    ~DrawEnd() { renderer->export_draw_ = false, renderer->draw_ = nullptr; }
+  } drawEnd{this};
   for (uint32_t i = 0; i < call.export_count; ++i) AddExportRange(call.exports[i].address, call.exports[i].size);
   if (call.export_count) ++stats_["memory export draws"];
   // Memory export draws write the buffer the draws before them wrote and read.
